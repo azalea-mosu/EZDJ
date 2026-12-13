@@ -72,7 +72,15 @@ namespace
     }
 }
 
-Deck::Deck() : stretcher (std::make_unique<StretcherHolder>()) {}
+Deck::Deck() : plan (std::make_shared<PlaybackPlan>()), stretcher (std::make_unique<StretcherHolder>()) {}
+
+void Deck::setPlan (std::shared_ptr<const PlaybackPlan> newPlan)
+{
+    if (newPlan == nullptr)
+        newPlan = std::make_shared<PlaybackPlan>();
+    const juce::ScopedLock sl (lock);
+    std::swap (plan, newPlan); // 古い計画はロックの外（メッセージスレッド）で解放される
+}
 Deck::~Deck() = default;
 
 void Deck::setTrack (std::shared_ptr<Track> newTrack)
@@ -243,11 +251,7 @@ void Deck::renderAdd (juce::AudioBuffer<float>& out, int numSamples)
 void Deck::pullFromStretcher (const Track& t, int n)
 {
     auto* rb = stretcher->rb.get();
-    const double tempoNow = juce::jlimit (0.25, 4.0, tempo.load());
-    const double timeRatio = 1.0 / tempoNow;
-    const double pitchScale = std::pow (2.0, juce::jlimit (-24.0, 24.0, pitchSemitones.load()) / 12.0);
-    if (timeRatio != lastTimeRatio)   { rb->setTimeRatio (timeRatio);   lastTimeRatio = timeRatio; }
-    if (pitchScale != lastPitchScale) { rb->setPitchScale (pitchScale); lastPitchScale = pitchScale; }
+    const double bendNow = juce::jlimit (0.5, 2.0, bend.load());
 
     const float* srcL = t.audio.getReadPointer (0);
     const float* srcR = t.audio.getReadPointer (1);
@@ -275,6 +279,14 @@ void Deck::pullFromStretcher (const Track& t, int n)
             got += take;
             continue;
         }
+
+        // これから渡す原音の位置の区間に合わせて、テンポと移調を決める
+        const double tempoNow = juce::jlimit (0.25, 4.0, plan->tempoAt (readPos) * bendNow);
+        const int semis = juce::jlimit (-24, 24, plan->semitonesAt (readPos));
+        const double timeRatio = 1.0 / tempoNow;
+        const double pitchScale = std::pow (2.0, semis / 12.0);
+        if (timeRatio != lastTimeRatio)   { rb->setTimeRatio (timeRatio);   lastTimeRatio = timeRatio; }
+        if (pitchScale != lastPitchScale) { rb->setPitchScale (pitchScale); lastPitchScale = pitchScale; }
 
         // 原音を読んで渡す（曲の終わりより先は無音）
         size_t req = rb->getSamplesRequired();
@@ -330,8 +342,11 @@ void Deck::renderBlock (const Track& t, juce::AudioBuffer<float>& out, int start
     }
     meter = juce::jmax (peak, meter.load() * 0.9f);
 
-    // いま聞こえている位置（出力 1 サンプルあたり 原音 step × tempo サンプル進む）
-    double p = position.load() + (double) n * (t.sampleRate / deviceRate) * juce::jlimit (0.25, 4.0, tempo.load());
+    // いま聞こえている位置（出力 1 サンプルあたり 原音 step × その位置の区間の速さ だけ進む）
+    const double heardTempo = juce::jlimit (0.25, 4.0, plan->tempoAt (position.load()) * juce::jlimit (0.5, 2.0, bend.load()));
+    currentTempo = heardTempo;
+    currentSemitones = plan->semitonesAt (position.load());
+    double p = position.load() + (double) n * (t.sampleRate / deviceRate) * heardTempo;
     if (p >= (double) t.length())
     {
         p = (double) t.length();

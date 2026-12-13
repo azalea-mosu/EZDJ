@@ -51,6 +51,7 @@ target_sources(EZDJ PRIVATE
   Source/DeckComponent.cpp
   Source/MixerComponent.cpp
   Source/MediaFoundationFormat.cpp
+  Source/Analysis.cpp
 )
 
 if(WIN32)

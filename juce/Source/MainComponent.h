@@ -44,5 +44,6 @@ private:
     juce::TooltipWindow tooltips { this, 600 };
     juce::Rectangle<int> topBar;
     juce::String lastCompat;
+    std::shared_ptr<const PlaybackPlan> lastPlan[2];
 };
 } // namespace ezdj

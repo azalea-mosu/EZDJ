@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Analysis.h"
 
 namespace ezdj
 {
@@ -58,8 +59,25 @@ static int renderOffline (const juce::StringArray& args)
     Deck deck;
     deck.prepare (sr, block);
     deck.setTrack (track);
-    deck.tempo = args[4].getDoubleValue();
-    deck.pitchSemitones = args[5].getDoubleValue();
+    auto plan = std::make_shared<PlaybackPlan>();
+    plan->ratio = args[4].getDoubleValue();
+    plan->semitones = args[5].getIntValue();
+    // 追加の指定: lock=BPM（テンポマップに従って常にその BPM）/ keyto=9m（キーマップに従って常にそのキー）
+    if (args.size() > 6)
+    {
+        std::vector<float> mono ((size_t) track->length());
+        for (size_t i = 0; i < mono.size(); ++i)
+            mono[i] = 0.5f * (track->audio.getSample (0, (int) i) + track->audio.getSample (1, (int) i));
+        const auto res = analysis::analyze (mono.data(), mono.size(), track->sampleRate);
+        for (auto& s : res.tempoMap) plan->tempo.push_back ({ s.start * track->sampleRate, s.bpm });
+        for (auto& s : res.keyMap)   plan->keys.push_back ({ s.start * track->sampleRate, s.key });
+        for (int i = 6; i < args.size(); ++i)
+        {
+            if (args[i].startsWith ("lock="))  { plan->bpmMode = true; plan->targetBpm = args[i].fromFirstOccurrenceOf ("=", false, false).getDoubleValue(); }
+            if (args[i].startsWith ("keyto=")) { const auto v = args[i].fromFirstOccurrenceOf ("=", false, false); plan->keyMode = true; plan->targetKey = { v.getIntValue(), v.endsWithChar ('m') }; }
+        }
+    }
+    deck.setPlan (plan);
     deck.volume = 1.0f;
     deck.play();
 
@@ -81,6 +99,44 @@ static int renderOffline (const juce::StringArray& args)
     if (writer == nullptr)
         return 4;
     writer->writeFromAudioSampleBuffer (out, 0, total);
+    return 0;
+}
+
+// 動作確認用: 曲を解析して結果をテキストに書き出す（画面は出さない）
+//   EZDJ.exe --analyze 入力 レポート.txt
+static int analyzeOffline (const juce::StringArray& args)
+{
+    if (args.size() < 3)
+        return 2;
+    AudioEngine engine;
+    juce::String error;
+    auto track = engine.readTrack (juce::File (args[1].unquoted()), error);
+    if (track == nullptr)
+        return 3;
+    std::vector<float> mono ((size_t) track->length());
+    const float* l = track->audio.getReadPointer (0);
+    const float* r = track->audio.getReadPointer (1);
+    for (size_t i = 0; i < mono.size(); ++i)
+        mono[i] = 0.5f * (l[i] + r[i]);
+
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const auto res = analysis::analyze (mono.data(), mono.size(), track->sampleRate);
+    const auto ms = juce::Time::getMillisecondCounterHiRes() - t0;
+
+    juce::String s;
+    s << "file: " << track->name << " (" << juce::String (track->seconds(), 2) << "s)\n";
+    s << "time: " << juce::String (ms, 0) << " ms\n";
+    s << "tempo:";
+    for (auto& t : res.tempoMap) s << " " << juce::String (t.start, 3) << "s:" << t.bpm;
+    s << "\nkeys:";
+    for (auto& k : res.keyMap)
+    {
+        s << " " << juce::String (k.start, 3) << "s:" << keyName (k.key) << " [";
+        for (size_t i = 0; i < k.ranking.size() && i < 3; ++i) s << (i ? " " : "") << keyName (k.ranking[i].key);
+        s << "]";
+    }
+    s << "\n";
+    juce::File (args[2].unquoted()).replaceWithText (s);
     return 0;
 }
 
@@ -128,9 +184,9 @@ public:
     void initialise (const juce::String&) override
     {
         const auto args = getCommandLineParameterArray();
-        if (args.size() > 0 && args[0] == "--render")
+        if (args.size() > 0 && (args[0] == "--render" || args[0] == "--analyze"))
         {
-            setApplicationReturnValue (renderOffline (args));
+            setApplicationReturnValue (args[0] == "--render" ? renderOffline (args) : analyzeOffline (args));
             quit();
             return;
         }

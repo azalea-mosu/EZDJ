@@ -5,6 +5,8 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 
+#include "Music.h"
+
 #include <atomic>
 #include <functional>
 #include <memory>
@@ -69,9 +71,12 @@ public:
     double getPosition() const      { return position.load(); }    // いま聞こえている原音上のサンプル位置
     double getCuePosition() const   { return cuePosition; }
 
-    // 再生の設定（UI から書き、オーディオスレッドが読む）
-    std::atomic<double> tempo { 1.0 };          // 原音に対する速さ（1.0 = 元のテンポ。ナッジ込み）
-    std::atomic<double> pitchSemitones { 0.0 }; // 移調量（半音）
+    // 再生の計画（テンポ・移調。テンポマップ・キーマップの区間ごとに変わる）を差し替える
+    void setPlan (std::shared_ptr<const PlaybackPlan> newPlan);
+
+    std::atomic<double> bend { 1.0 };            // ナッジ中の一時的な倍率（UI から書く）
+    std::atomic<double> currentTempo { 1.0 };    // いま鳴っている速さ（表示・確認用）
+    std::atomic<int> currentSemitones { 0 };     // いま鳴っている移調量（表示・確認用）
 
     // ミキサーの設定
     std::atomic<float> volume { 0.85f };   // フェーダー位置 0〜1
@@ -94,6 +99,7 @@ private:
     juce::CriticalSection lock;            // track・stretcher を保護（オーディオスレッドは try-lock）
     std::shared_ptr<Track> track;
     std::shared_ptr<Track> trackForUi;
+    std::shared_ptr<const PlaybackPlan> plan;  // lock で保護
 
     std::atomic<double> position { 0.0 };
     std::atomic<bool> playing { false };

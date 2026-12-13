@@ -20,8 +20,16 @@ void MainComponent::applyMusic()
 {
     for (int i = 0; i < 2; ++i)
     {
-        engine.deck (i).tempo = music.tempoRatio (i) * music.deck[i].bend;
-        engine.deck (i).pitchSemitones = (double) music.effectiveSemitones (i);
+        auto& d = engine.deck (i);
+        d.bend = music.deck[i].bend;
+        auto t = d.getTrack();
+        auto plan = music.makePlan (i, t ? t->sampleRate : 44100.0);
+        // 計画が変わった時だけ差し替える（区間の変わり目・SYNC 相手の変化・操作など）
+        if (lastPlan[i] == nullptr || *lastPlan[i] != plan)
+        {
+            lastPlan[i] = std::make_shared<const PlaybackPlan> (std::move (plan));
+            d.setPlan (lastPlan[i]);
+        }
     }
 }
 
@@ -62,7 +70,8 @@ private:
         if (! started)
         {
             const bool loaded = e.deck (0).getTrack() != nullptr || e.deck (1).getTrack() != nullptr;
-            if (loaded && ticks > 10) // 2 曲目の読み込みも待つ
+            const bool analyzing = owner.music.deck[0].analyzing || owner.music.deck[1].analyzing;
+            if (loaded && ! analyzing && ticks > 10) // 2 曲目の読み込みと解析も待つ
             {
                 applySettings();
                 for (int i = 0; i < 2; ++i)
@@ -89,13 +98,16 @@ private:
             const auto a = settings[i];
             const int d = a.endsWith ("-b") ? 1 : 0;
             auto next = [&] { return i + 1 < settings.size() ? settings[++i] : juce::String(); };
-            if (a.startsWith ("--bpm-"))        m.deck[d].baseBpm = next().getDoubleValue();
+            if (a.startsWith ("--bpm-"))        { m.deck[d].tempoMap = { { 0.0, next().getDoubleValue(), 4 } }; m.deck[d].tempoManual = true; }
+            else if (a.startsWith ("--lock-"))  { m.deck[d].lock = true; m.deck[d].lockBpm = next().getDoubleValue(); }
+            else if (a.startsWith ("--seek-"))  { auto& dk = owner.engine.deck (d); if (auto t = dk.getTrack()) dk.seek (next().getDoubleValue() * t->sampleRate); }
             else if (a.startsWith ("--tempo-")) m.deck[d].tempoPct = next().getDoubleValue();
             else if (a.startsWith ("--pitch-")) m.deck[d].pitch = next().getIntValue();
             else if (a.startsWith ("--key-"))
             {
                 const auto v = next();
-                m.deck[d].baseKey = Key { v.getIntValue(), v.endsWithChar ('m') };
+                m.deck[d].keyMap = { { 0.0, Key { v.getIntValue(), v.endsWithChar ('m') }, {} } };
+                m.deck[d].keyManual = true;
             }
             else if (a.startsWith ("--sync-"))    m.setSync (d, true);
             else if (a.startsWith ("--keysync-")) m.setKeySync (d, true);
@@ -118,11 +130,17 @@ private:
                 s << t->name << " | " << t->format << " | " << juce::String (t->seconds(), 2) << "s @" << t->sampleRate
                   << " | pos " << juce::String (d.getPosition() / t->sampleRate, 3) << "s | playing " << (d.isPlaying() ? "yes" : "no")
                   << " | meter " << juce::String (d.meter.load(), 3)
-                  << " | engine tempo " << juce::String (d.tempo.load(), 4) << " pitch " << d.pitchSemitones.load()
+                  << " | engine tempo " << juce::String (d.currentTempo.load(), 4) << " pitch " << d.currentSemitones.load()
                   << " | playBpm " << juce::String (owner.music.playBpm (i), 2)
                   << " | key " << (owner.music.currentKey (i) ? keyName (*owner.music.currentKey (i)) : juce::String ("-"));
             else
                 s << "(empty)";
+            s << "\n";
+            const auto& md = owner.music.deck[i];
+            s << "   tempoMap" << (md.tempoManual ? "(manual)" : "") << ":";
+            for (auto& x : md.tempoMap) s << " " << juce::String (x.start, 3) << "s:" << x.bpm;
+            s << "\n   keyMap" << (md.keyManual ? "(manual)" : "") << ":";
+            for (auto& x : md.keyMap) s << " " << keyName (x.key) << "@" << juce::String (x.start, 3) << "s";
             s << "\n";
         }
         report.replaceWithText (s);
