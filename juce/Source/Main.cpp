@@ -184,6 +184,33 @@ public:
     void initialise (const juce::String&) override
     {
         const auto args = getCommandLineParameterArray();
+        if (args.size() > 0 && args[0] == "--decode")
+        {
+            // 動作確認用: 曲をそのまま（モノラル 16bit の）WAV に展開する  EZDJ.exe --decode 入力 出力.wav
+            int rc = 2;
+            if (args.size() >= 3)
+            {
+                AudioEngine engine;
+                juce::String error;
+                if (auto t = engine.readTrack (juce::File (args[1].unquoted()), error))
+                {
+                    juce::AudioBuffer<float> mono (1, (int) t->length());
+                    mono.clear();
+                    mono.addFrom (0, 0, t->audio, 0, 0, (int) t->length(), 0.5f);
+                    mono.addFrom (0, 0, t->audio, 1, 0, (int) t->length(), 0.5f);
+                    juce::File out (args[2].unquoted());
+                    out.deleteFile();
+                    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (out);
+                    juce::WavAudioFormat wav;
+                    if (auto w = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (t->sampleRate).withNumChannels (1).withBitsPerSample (16)))
+                        rc = w->writeFromAudioSampleBuffer (mono, 0, mono.getNumSamples()) ? 0 : 5;
+                }
+                else rc = 3;
+            }
+            setApplicationReturnValue (rc);
+            quit();
+            return;
+        }
         if (args.size() > 0 && (args[0] == "--render" || args[0] == "--analyze"))
         {
             setApplicationReturnValue (args[0] == "--render" ? renderOffline (args) : analyzeOffline (args));

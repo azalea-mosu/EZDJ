@@ -269,6 +269,7 @@ std::vector<KeySection> detectKeyMap (const KeyDetection& k, const std::vector<T
     const int S = 2;                           // 窓をずらす間隔（フレーム）
     const double MIN_LEN = 16.0;               // これより短い転調は認めない（秒）
     const double PEN = 2.5;                    // キーを切り替えるペナルティ
+    const double KEY_GAIN = 0.3;               // 転調とみなすのに必要な「新しいキーの方が合う度合い」（相関の差）
     if (nf < W * 3)
         return single;
 
@@ -356,7 +357,19 @@ std::vector<KeySection> detectKeyMap (const KeyDetection& k, const std::vector<T
             auto& a = segs[i - 1];
             auto& b = segs[i];
             const bool shortSeg = (b.to - b.from) * hop < MIN_LEN || (a.to - a.from) * hop < MIN_LEN;
-            if (relativeOrSame (keyOfIndex (a.idx), keyOfIndex (b.idx)) || shortSeg)
+            // 新しいキーが自分の区間で前のキーよりはっきり合い、前の区間でも前のキーの方がはっきり合う時だけ転調とみなす
+            auto keyScore = [&] (const Seg& seg, int idx)
+            {
+                double ch[12];
+                if (! chromaOf (seg.from, seg.to, ch)) return 0.0;
+                const Key key = keyOfIndex (idx);
+                double rot[12];
+                for (int q = 0; q < 12; ++q) rot[q] = ch[(q + key.tonic) % 12];
+                return pearson (rot, key.minor ? KK_MINOR : KK_MAJOR, 12);
+            };
+            const double gain = std::min (keyScore (b, b.idx) - keyScore (b, a.idx), keyScore (a, a.idx) - keyScore (a, b.idx));
+            const bool weak = gain < KEY_GAIN;
+            if (relativeOrSame (keyOfIndex (a.idx), keyOfIndex (b.idx)) || shortSeg || weak)
             {
                 if (b.to - b.from > a.to - a.from) { b.from = a.from; segs.erase (segs.begin() + (long) i - 1); }
                 else                               { segs.erase (segs.begin() + (long) i); }
@@ -679,6 +692,70 @@ std::vector<TempoSection> detectTempo (const std::vector<float>& x, double fs)
             m.g = combRefine (env, (int) m.from, std::min (n, (int) m.to), fr, segs[(size_t) i - 1].g.bpm, 0.01);
             segs.erase (segs.begin() + i - 1, segs.begin() + i + 1);
             segs.insert (segs.begin() + i - 1, m);
+        }
+    }
+
+    // ---- 3b. 隣の区間の拍のグリッドがそのまま合うなら、テンポは変わっていない（拍の取り方が違うだけ）とみなす ----
+    // 実曲では 3 連や裏拍が目立つ場面で 4:3・3:2・2:1 の別のテンポに見えることがあるため
+    const double GRID_FIT = 0.5;
+    auto gridScore = [&] (const Grid& g, int a, int b)
+    {
+        const double P = 60 * fr / g.bpm;
+        double s = 0;
+        int c = 0;
+        for (long long k = (long long) std::ceil ((a - g.phase) / P);; ++k)
+        {
+            const double pos = g.phase + k * P;
+            if (pos >= b - 1) break;
+            if (pos < 0) continue;
+            const int i = (int) pos;
+            s += env[(size_t) i] + (env[(size_t) i + 1] - env[(size_t) i]) * (pos - i);
+            ++c;
+        }
+        return c ? s / c : 0.0;
+    };
+    // own のグリッドに対して g のグリッドが [a, b) でどれだけ合うか（1 = 同じくらい合う）
+    auto fitOf = [&] (const Grid& g, int a, int b, const Grid& own)
+    {
+        double mean = 0;
+        for (int t = a; t < b; ++t) mean += env[(size_t) t];
+        mean /= std::max (1, b - a);
+        const double o = gridScore (own, a, b) - mean;
+        return o > 0 ? (gridScore (g, a, b) - mean) / o : 1.0;
+    };
+    if (segs.size() > 1)
+    {
+        std::vector<Seg> merged { segs[0] };
+        for (size_t i = 1; i < segs.size(); ++i)
+        {
+            auto& cur = merged.back();
+            const auto& sg = segs[i];
+            const int ca = std::max (0, (int) cur.from), cb = std::min (n, (int) cur.to);
+            const int sa = std::max (0, (int) sg.from), sb = std::min (n, (int) sg.to);
+            const double f1 = fitOf (cur.g, sa, sb, sg.g);   // 今の区間のグリッドが次の区間でも合うか
+            const double f2 = fitOf (sg.g, ca, cb, cur.g);   // 次の区間のグリッドが今の区間でも合うか
+            if (std::max (f1, f2) >= GRID_FIT)
+            {
+                const double base = f1 >= f2 ? cur.g.bpm : sg.g.bpm;
+                Seg m { cur.from, sg.to, {} };
+                m.g = combRefine (env, std::max (0, (int) m.from), std::min (n, (int) m.to), fr, base, 0.01);
+                merged.back() = m;
+            }
+            else
+            {
+                merged.push_back (sg);
+            }
+        }
+        segs = merged;
+        for (int i = (int) segs.size() - 1; i > 0; --i)
+        {
+            if (std::abs (segs[(size_t) i].g.bpm - segs[(size_t) i - 1].g.bpm) / segs[(size_t) i].g.bpm < 0.004)
+            {
+                Seg m { segs[(size_t) i - 1].from, segs[(size_t) i].to, {} };
+                m.g = combRefine (env, std::max (0, (int) m.from), std::min (n, (int) m.to), fr, segs[(size_t) i - 1].g.bpm, 0.01);
+                segs.erase (segs.begin() + i - 1, segs.begin() + i + 1);
+                segs.insert (segs.begin() + i - 1, m);
+            }
         }
     }
 

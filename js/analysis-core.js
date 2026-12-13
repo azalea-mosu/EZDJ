@@ -235,6 +235,7 @@
     const S = 2;                     // 窓をずらす間隔（フレーム）
     const MIN_LEN = 16;              // これより短い転調は認めない（秒）
     const PEN = 2.5;                 // キーを切り替えるペナルティ
+    const KEY_GAIN = 0.3;            // 転調とみなすのに必要な「新しいキーの方が合う度合い」（相関の差）
     if (nf < W * 3) return single;
 
     const cs = new Float64Array((nf + 1) * 12);
@@ -300,7 +301,17 @@
       for (let i = 1; i < segs.length; i++) {
         const a = segs[i - 1], b = segs[i];
         const short = (b.to - b.from) * hop < MIN_LEN || (a.to - a.from) * hop < MIN_LEN;
-        if (relativeOrSame(keyOfIndex(a.idx), keyOfIndex(b.idx)) || short) {
+        // 新しいキーが自分の区間で前のキーよりはっきり合い、前の区間でも前のキーの方がはっきり合う時だけ転調とみなす
+        const keyScore = (seg, idx) => {
+          const ch = chromaOf(seg.from, seg.to);
+          if (!ch) return 0;
+          const key = keyOfIndex(idx), rot = new Array(12);
+          for (let q = 0; q < 12; q++) rot[q] = ch[(q + key.tonic) % 12];
+          return pearson(rot, key.mode === 'major' ? KK_MAJOR : KK_MINOR);
+        };
+        const gain = Math.min(keyScore(b, b.idx) - keyScore(b, a.idx), keyScore(a, a.idx) - keyScore(a, b.idx));
+        const weak = gain < KEY_GAIN;
+        if (relativeOrSame(keyOfIndex(a.idx), keyOfIndex(b.idx)) || short || weak) {
           // 短い方を長い方に吸収
           if (b.to - b.from > a.to - a.from) b.from = a.from, segs.splice(i - 1, 1);
           else segs.splice(i, 1);
@@ -566,6 +577,58 @@
         const m = { from: segs[i - 1].from, to: segs[i].to };
         Object.assign(m, combRefine(env, m.from | 0, Math.min(n, m.to | 0), fr, segs[i - 1].bpm, 0.01));
         segs.splice(i - 1, 2, m);
+      }
+    }
+
+    // ---- 3b. 隣の区間の拍のグリッドがそのまま合うなら、テンポは変わっていない（拍の取り方が違うだけ）とみなす ----
+    // 実曲では 3 連や裏拍が目立つ場面で 4:3・3:2・2:1 の別のテンポに見えることがあるため
+    const GRID_FIT = 0.5;
+    const gridScore = (g, a, b) => {
+      const P = (60 * fr) / g.bpm;
+      let s = 0, c = 0;
+      for (let k = Math.ceil((a - g.phase) / P); ; k++) {
+        const pos = g.phase + k * P;
+        if (pos >= b - 1) break;
+        if (pos < 0) continue;
+        const i = pos | 0;
+        s += env[i] + (env[i + 1] - env[i]) * (pos - i);
+        c++;
+      }
+      return c ? s / c : 0;
+    };
+    // 隣り合う区間の片方のグリッドがもう片方でも合うなら、同じテンポ（拍の取り方が違うだけ）とみなしてまとめる
+    const fitOf = (g, a, b, own) => {
+      let mean = 0;
+      for (let t = a; t < b; t++) mean += env[t];
+      mean /= Math.max(1, b - a);
+      const o = gridScore(own, a, b) - mean;
+      return o > 0 ? (gridScore(g, a, b) - mean) / o : 1;
+    };
+    if (segs.length > 1) {
+      const merged = [{ ...segs[0] }];
+      for (let i = 1; i < segs.length; i++) {
+        const cur = merged[merged.length - 1], sg = segs[i];
+        const ca = Math.max(0, cur.from | 0), cb = Math.min(n, cur.to | 0);
+        const sa = Math.max(0, sg.from | 0), sb = Math.min(n, sg.to | 0);
+        const f1 = fitOf(cur, sa, sb, sg);   // 今の区間のグリッドが次の区間でも合うか
+        const f2 = fitOf(sg, ca, cb, cur);   // 次の区間のグリッドが今の区間でも合うか
+        if (Math.max(f1, f2) >= GRID_FIT) {
+          // 長い方（または合っている方）のテンポで、合わせた範囲を精密化し直す
+          const base = f1 >= f2 ? cur.bpm : sg.bpm;
+          const m = { from: cur.from, to: sg.to };
+          Object.assign(m, combRefine(env, Math.max(0, m.from | 0), Math.min(n, m.to | 0), fr, base, 0.01));
+          merged[merged.length - 1] = m;
+        } else {
+          merged.push({ ...sg });
+        }
+      }
+      segs = merged;
+      for (let i = segs.length - 1; i > 0; i--) {
+        if (Math.abs(segs[i].bpm - segs[i - 1].bpm) / segs[i].bpm < 0.004) {
+          const m = { from: segs[i - 1].from, to: segs[i].to };
+          Object.assign(m, combRefine(env, Math.max(0, m.from | 0), Math.min(n, m.to | 0), fr, segs[i - 1].bpm, 0.01));
+          segs.splice(i - 1, 2, m);
+        }
       }
     }
 
