@@ -1,6 +1,6 @@
 {
-  "name": "mashup-dj",
-  "productName": "Mashup DJ",
+  "name": "ezdj",
+  "productName": "EZDJ",
   "version": "0.1.0",
   "description": "マッシュアップ制作用の 2 デッキ DJ ソフト",
   "author": "azalea-mosu",
@@ -12,8 +12,8 @@
     "dist": "electron-builder --win"
   },
   "build": {
-    "appId": "io.github.azalea-mosu.mashup-dj",
-    "productName": "Mashup DJ",
+    "appId": "io.github.azalea-mosu.ezdj",
+    "productName": "EZDJ",
     "files": [
       "main.js",
       "index.html",

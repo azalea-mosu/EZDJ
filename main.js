@@ -21,7 +21,7 @@ function createWindow() {
     minWidth: 1180,
     minHeight: 720,
     backgroundColor: '#0d0f14',
-    title: 'Mashup DJ',
+    title: 'EZDJ',
     autoHideMenuBar: true,
     webPreferences: {
       contextIsolation: true,

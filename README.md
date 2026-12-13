@@ -1,4 +1,4 @@
-# Mashup DJ
+# EZDJ
 
 マッシュアップ制作用の 2 デッキ DJ ソフト（Windows / Electron）。
 
