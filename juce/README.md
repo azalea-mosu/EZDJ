@@ -44,7 +44,9 @@ ASIO が無くても、「オーディオ設定」で **Windows Audio (Exclusive
 
 ## 操作
 
-- 曲ファイルをデッキ A / B にドラッグ＆ドロップ（「開く」ボタンも可）。WAV / AIFF / FLAC / OGG / MP3 / M4A など
+- 曲ファイルをデッキ A / B にドラッグ＆ドロップ（「開く」ボタンも可）。WAV / AIFF / FLAC / OGG / MP3 / WMA、
+  Windows 標準の Media Foundation 経由で M4A（AAC / ALAC。iTunes で買った曲など）/ AAC / MP4 / MOV の音声
+  - コピー防止（DRM）付きの `.m4p`（2009 年以前の iTunes Store の曲、Apple Music のダウンロード）は読めない
 - 全体波形をクリック・ドラッグでシーク、拡大波形をドラッグで細かく位置合わせ
 - CUE: 停止中は現在位置をキューに設定、再生中はキューへ戻って停止
 - キーボード: Space で A、Enter で B の再生/停止

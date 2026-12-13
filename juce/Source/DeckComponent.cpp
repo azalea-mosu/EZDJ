@@ -1,4 +1,5 @@
 #include "DeckComponent.h"
+#include "MediaFoundationFormat.h"
 
 namespace ezdj
 {
@@ -288,7 +289,7 @@ void DeckComponent::resized()
 bool DeckComponent::isInterestedInFileDrag (const juce::StringArray& files)
 {
     for (auto& f : files)
-        if (engine.canRead (juce::File (f)))
+        if (engine.canRead (juce::File (f)) || isProtectedMediaFile (juce::File (f)))
             return true;
     return false;
 }
@@ -300,7 +301,7 @@ void DeckComponent::filesDropped (const juce::StringArray& files, int, int)
     for (auto& f : files)
     {
         juce::File file (f);
-        if (engine.canRead (file))
+        if (engine.canRead (file) || isProtectedMediaFile (file))
         {
             loadFile (file);
             return;
@@ -310,6 +311,11 @@ void DeckComponent::filesDropped (const juce::StringArray& files, int, int)
 
 void DeckComponent::loadFile (const juce::File& file)
 {
+    if (isProtectedMediaFile (file))
+    {
+        showToast (jp ("コピー防止（DRM）付きの曲のため読み込めません: ") + file.getFileName());
+        return;
+    }
     loading = true;
     status.setText (jp ("読み込み中…"), juce::dontSendNotification);
     juce::Component::SafePointer<DeckComponent> safe (this);
@@ -332,7 +338,7 @@ void DeckComponent::updateTrackInfo()
     title.setText (t ? t->name : jp ("ここに曲をドロップ"), juce::dontSendNotification);
     subtitle.setText (t ? t->format + jp (" ・ ") + formatTime (t->seconds()) + jp (" ・ ")
                               + juce::String (t->sampleRate / 1000.0, 1) + "kHz"
-                        : juce::String ("MP3 / WAV / FLAC / M4A / OGG / AIFF"),
+                        : juce::String ("MP3 / M4A / WAV / FLAC / AAC / OGG / AIFF"),
                       juce::dontSendNotification);
     cueButton.setEnabled (t != nullptr);
     playButton.setEnabled (t != nullptr);

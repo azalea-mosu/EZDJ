@@ -1,5 +1,6 @@
 #include "AudioEngine.h"
 #include "Common.h"
+#include "MediaFoundationFormat.h"
 
 namespace ezdj
 {
@@ -254,7 +255,8 @@ void Deck::renderBlock (const Track& t, juce::AudioBuffer<float>& out, int start
 // ============================================================================
 AudioEngine::AudioEngine()
 {
-    formatManager.registerBasicFormats(); // WAV / AIFF / FLAC / Ogg / MP3 / Windows Media（M4A 等）
+    formatManager.registerBasicFormats(); // WAV / AIFF / FLAC / Ogg / MP3 / WMA
+    formatManager.registerFormat (new MediaFoundationAudioFormat(), false); // M4A（AAC / ALAC）/ AAC / MP4 など
 
     juce::PropertiesFile::Options opts;
     opts.applicationName = "EZDJ";

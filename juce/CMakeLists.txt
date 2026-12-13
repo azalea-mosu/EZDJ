@@ -32,7 +32,13 @@ target_sources(EZDJ PRIVATE
   Source/AudioEngine.cpp
   Source/DeckComponent.cpp
   Source/MixerComponent.cpp
+  Source/MediaFoundationFormat.cpp
 )
+
+if(WIN32)
+  # Media Foundation（.m4a などの AAC / ALAC を読む）
+  target_link_libraries(EZDJ PRIVATE mfplat mfreadwrite mfuuid ole32)
+endif()
 
 target_compile_definitions(EZDJ PRIVATE
   JUCE_WEB_BROWSER=0
