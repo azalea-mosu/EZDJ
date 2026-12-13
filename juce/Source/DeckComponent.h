@@ -2,19 +2,21 @@
 
 #include "AudioEngine.h"
 #include "Common.h"
+#include "Music.h"
 
 namespace ezdj
 {
-// 拡大波形（再生位置を中央に ±2.5 秒）
+// 拡大波形（再生位置を中央に、実時間で ±2.5 秒）
 class ZoomWaveform : public juce::Component
 {
 public:
-    explicit ZoomWaveform (Deck& d, juce::Colour c) : deck (d), colour (c) {}
+    ZoomWaveform (Deck& d, juce::Colour c) : deck (d), colour (c) {}
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
 
     juce::String placeholder;
+    double tempoRatio = 1.0;   // 表示の幅を実時間に合わせるため
 
 private:
     Deck& deck;
@@ -27,7 +29,7 @@ private:
 class OverviewWaveform : public juce::Component
 {
 public:
-    explicit OverviewWaveform (Deck& d, juce::Colour c) : deck (d), colour (c) {}
+    OverviewWaveform (Deck& d, juce::Colour c) : deck (d), colour (c) {}
     void paint (juce::Graphics&) override;
     void resized() override { cacheDirty = true; }
     void mouseDown (const juce::MouseEvent& e) override { seekTo (e); }
@@ -47,7 +49,7 @@ class DeckComponent : public juce::Component,
                       private juce::Timer
 {
 public:
-    DeckComponent (AudioEngine& engine, int index);
+    DeckComponent (AudioEngine& engine, MusicState& music, int index);
 
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
@@ -60,26 +62,52 @@ public:
 
     void loadFile (const juce::File& file);
 
+    // キー・BPM・テンポなどを変えた時に呼ばれる（両デッキの再生設定を更新するため）
+    std::function<void()> onMusicChanged;
+
 private:
     void timerCallback() override;
     void updateTrackInfo();
+    void refreshMusicUi();
     void showToast (const juce::String& message);
+    void changed() { if (onMusicChanged) onMusicChanged(); refreshMusicUi(); }
+
+    void setPitch (int semitones);
+    void matchKey();
+    void setBaseBpm (double bpm);
+    void tap();
 
     AudioEngine& engine;
     Deck& deck;
+    MusicState& music;
     const int index;
     const juce::Colour colour;
+    DeckMusic& me() { return music.deck[index]; }
 
     juce::Label title, subtitle, elapsed, remaining, status, toast;
-    juce::TextButton openButton, cueButton, playButton;
+    juce::TextButton openButton, cueButton, playButton, nudgeDown, nudgeUp;
     ZoomWaveform zoom;
     OverviewWaveform overview;
     std::unique_ptr<juce::FileChooser> chooser;
 
-    juce::Rectangle<int> badgeArea, phase2Area;
+    // KEY パネル
+    juce::Label keyLabel, pitchLabel, pitchValue, currentKey, currentCamelot;
+    juce::ComboBox keyBox;
+    juce::Slider pitchSlider;
+    juce::TextButton pitchDown, pitchUp, keyMatch, keySync, pitchReset;
+
+    // BPM パネル
+    juce::Label bpmLabel, tempoLabel, tempoValue, bpmUnit;
+    juce::TextEditor bpmEditor, playBpmEditor;
+    juce::TextButton bpmHalf, bpmDouble, tapButton, syncButton, tempoReset;
+    juce::Slider tempoSlider;
+
+    juce::Rectangle<int> badgeArea, keyPanel, bpmPanel;
     bool dragOver = false;
     bool loading = false;
     bool wasPlaying = false;
+    bool tapHeld = false;
     int toastTicks = 0;
+    int refreshTick = 0;
 };
 } // namespace ezdj

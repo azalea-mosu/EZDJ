@@ -41,25 +41,80 @@ public:
     MainComponent* content = nullptr; // setContentOwned で所有はウィンドウ側
 };
 
+// 動作確認用: 1 曲をテンポ・移調付きでオフライン再生し、WAV に書き出す（画面は出さない）
+//   EZDJ.exe --render 入力 出力.wav 秒数 テンポ倍率 移調半音
+static int renderOffline (const juce::StringArray& args)
+{
+    if (args.size() < 6)
+        return 2;
+    AudioEngine engine;
+    juce::String error;
+    std::shared_ptr<Track> track = engine.readTrack (juce::File (args[1].unquoted()), error);
+    if (track == nullptr)
+        return 3;
+
+    constexpr double sr = 48000.0;
+    constexpr int block = 512;
+    Deck deck;
+    deck.prepare (sr, block);
+    deck.setTrack (track);
+    deck.tempo = args[4].getDoubleValue();
+    deck.pitchSemitones = args[5].getDoubleValue();
+    deck.volume = 1.0f;
+    deck.play();
+
+    const int total = (int) (args[3].getDoubleValue() * sr);
+    juce::AudioBuffer<float> out (2, total);
+    out.clear();
+    for (int pos = 0; pos < total; pos += block)
+    {
+        const int n = juce::jmin (block, total - pos);
+        juce::AudioBuffer<float> view (out.getArrayOfWritePointers(), 2, pos, n);
+        deck.renderAdd (view, n);
+    }
+
+    juce::File outFile (args[2].unquoted());
+    outFile.deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (outFile);
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions{}.withSampleRate (sr).withNumChannels (2).withBitsPerSample (24));
+    if (writer == nullptr)
+        return 4;
+    writer->writeFromAudioSampleBuffer (out, 0, total);
+    return 0;
+}
+
 // 起動引数: EZDJ.exe [曲A] [曲B] [--selftest レポートの保存先 [再生秒数]]
 static void handleCommandLine (MainComponent& main, const juce::StringArray& args)
 {
-    juce::StringArray files;
+    juce::StringArray files, settings;
+    juce::File report;
+    double secs = 2.0;
+    bool selftest = false;
     for (int i = 0; i < args.size(); ++i)
     {
-        if (args[i] == "--selftest" && i + 1 < args.size())
+        const auto& a = args[i];
+        if (a == "--selftest" && i + 1 < args.size())
         {
-            const juce::File report (args[++i].unquoted());
-            double secs = 2.0;
+            selftest = true;
+            report = juce::File (args[++i].unquoted());
             if (i + 1 < args.size() && args[i + 1].containsOnly ("0123456789."))
                 secs = args[++i].getDoubleValue();
-            main.startSelfTest (report, secs);
+        }
+        else if (a.startsWith ("--"))
+        {
+            // 動作確認用のキー・BPM 設定（--bpm-a 128 など。値の無いもの: --sync-b / --keysync-b）
+            settings.add (a);
+            if (! (a.startsWith ("--sync-") || a.startsWith ("--keysync-")) && i + 1 < args.size())
+                settings.add (args[++i]);
         }
         else
         {
-            files.add (args[i]);
+            files.add (a);
         }
     }
+    if (selftest)
+        main.startSelfTest (report, secs, settings);
     main.openFiles (files);
 }
 
@@ -72,6 +127,14 @@ public:
 
     void initialise (const juce::String&) override
     {
+        const auto args = getCommandLineParameterArray();
+        if (args.size() > 0 && args[0] == "--render")
+        {
+            setApplicationReturnValue (renderOffline (args));
+            quit();
+            return;
+        }
+
         juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         mainWindow = std::make_unique<MainWindow> (getApplicationName());
         handleCommandLine (*mainWindow->content, getCommandLineParameterArray());

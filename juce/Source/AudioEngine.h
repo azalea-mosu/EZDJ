@@ -48,9 +48,13 @@ private:
 };
 
 // デッキ 1 台分の再生
+//   原音 →（サンプルレート変換）→ Rubber Band（テンポ・音程を別々に変える）→ EQ → 音量
 class Deck
 {
 public:
+    Deck();
+    ~Deck();
+
     // ---- メッセージスレッドから呼ぶ ----
     void setTrack (std::shared_ptr<Track> newTrack);
     std::shared_ptr<Track> getTrack() const { return trackForUi; }
@@ -62,16 +66,20 @@ public:
     void cue();   // 停止中: 現在位置をキューに / 再生中: キューへ戻って停止
 
     bool isPlaying() const          { return playing.load(); }
-    double getPosition() const      { return position.load(); }    // 原音上のサンプル位置
+    double getPosition() const      { return position.load(); }    // いま聞こえている原音上のサンプル位置
     double getCuePosition() const   { return cuePosition; }
 
-    // ミキサーの設定（UI から書き、オーディオスレッドが読む）
+    // 再生の設定（UI から書き、オーディオスレッドが読む）
+    std::atomic<double> tempo { 1.0 };          // 原音に対する速さ（1.0 = 元のテンポ。ナッジ込み）
+    std::atomic<double> pitchSemitones { 0.0 }; // 移調量（半音）
+
+    // ミキサーの設定
     std::atomic<float> volume { 0.85f };   // フェーダー位置 0〜1
     std::atomic<float> eqLowDb { 0.0f }, eqMidDb { 0.0f }, eqHighDb { 0.0f };
     std::atomic<float> crossfadeGain { 1.0f };
     std::atomic<float> meter { 0.0f };     // 出力ピーク（UI 表示用）
 
-    // ---- オーディオスレッドから呼ぶ ----
+    // ---- オーディオスレッド（またはオフライン書き出し）から呼ぶ ----
     void prepare (double deviceSampleRate, int maxBlockSize);
     void renderAdd (juce::AudioBuffer<float>& out, int numSamples);
 
@@ -79,9 +87,11 @@ public:
 
 private:
     void renderBlock (const Track& t, juce::AudioBuffer<float>& out, int start, int n, float g0, float g1);
+    void resetStretcher (double trackSample);
+    void pullFromStretcher (const Track& t, int n);
     void updateEq();
 
-    juce::CriticalSection lock;            // track の差し替えを保護（オーディオスレッドは try-lock）
+    juce::CriticalSection lock;            // track・stretcher を保護（オーディオスレッドは try-lock）
     std::shared_ptr<Track> track;
     std::shared_ptr<Track> trackForUi;
 
@@ -90,9 +100,19 @@ private:
     std::atomic<double> pendingSeek { -1.0 };
     double cuePosition = 0.0;
 
+    // ---- オーディオスレッドだけが触る ----
     double deviceRate = 44100.0;
     float fade = 0.0f;                     // クリック防止のフェード状態（0 or 1）
-    juce::AudioBuffer<float> scratch;
+    juce::AudioBuffer<float> scratch;      // Rubber Band の出力
+    juce::AudioBuffer<float> feed;         // Rubber Band への入力
+    juce::AudioBuffer<float> trash;        // 立ち上がりの遅れ分を捨てる先
+    double readPos = 0.0;                  // Rubber Band に渡した原音の位置
+    size_t discard = 0;                    // まだ捨てる必要がある出力サンプル数
+    double lastTimeRatio = -1.0, lastPitchScale = -1.0;
+
+    struct StretcherHolder;
+    std::unique_ptr<StretcherHolder> stretcher;
+
     Biquad eq[3][2];
     float lastEq[3] = { 1.0e9f, 1.0e9f, 1.0e9f };
     juce::SmoothedValue<float> gainSmoothed;
@@ -116,6 +136,9 @@ public:
     void loadFile (int deckIndex, const juce::File& file,
                    std::function<void (bool ok, const juce::String& error)> done);
 
+    // ファイルを読んでメモリに展開する（どのスレッドからでも呼べる）
+    std::unique_ptr<Track> readTrack (const juce::File& file, juce::String& error);
+
     bool canRead (const juce::File& file) const;
     juce::String getWildcardForAllFormats() const;
 
@@ -125,7 +148,6 @@ private:
     void getNextAudioBlock (const juce::AudioSourceChannelInfo& info) override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
 
-    std::unique_ptr<Track> readTrack (const juce::File& file, juce::String& error);
 
     juce::AudioDeviceManager deviceManager;
     juce::AudioSourcePlayer player;

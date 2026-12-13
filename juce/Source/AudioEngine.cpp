@@ -2,6 +2,8 @@
 #include "Common.h"
 #include "MediaFoundationFormat.h"
 
+#include <rubberband/RubberBandStretcher.h>
+
 namespace ezdj
 {
 // ============================================================================
@@ -51,6 +53,28 @@ void Biquad::set (Type type, double sr, double freq, double gainDb, double q)
 // ============================================================================
 // Deck
 // ============================================================================
+struct Deck::StretcherHolder
+{
+    std::unique_ptr<RubberBand::RubberBandStretcher> rb;
+};
+
+namespace
+{
+    constexpr int kFeedSize = 4096; // Rubber Band に一度に渡す最大サンプル数
+
+    // 4 点エルミート補間
+    inline float hermite (float xm1, float x0, float x1, float x2, float t) noexcept
+    {
+        const float c1 = 0.5f * (x1 - xm1);
+        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
+        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
+        return ((c3 * t + c2) * t + c1) * t + x0;
+    }
+}
+
+Deck::Deck() : stretcher (std::make_unique<StretcherHolder>()) {}
+Deck::~Deck() = default;
+
 void Deck::setTrack (std::shared_ptr<Track> newTrack)
 {
     std::shared_ptr<Track> old;
@@ -62,6 +86,7 @@ void Deck::setTrack (std::shared_ptr<Track> newTrack)
         pendingSeek = -1.0;
         playing = false;
         fade = 0.0f;
+        resetStretcher (0.0);
     }
     trackForUi = std::move (newTrack);
     cuePosition = 0.0;
@@ -109,12 +134,44 @@ void Deck::prepare (double deviceSampleRate, int maxBlockSize)
     const juce::ScopedLock sl (lock);
     deviceRate = deviceSampleRate;
     scratch.setSize (2, juce::jmax (maxBlockSize * 2, 8192), false, true, false);
+    feed.setSize (2, kFeedSize, false, true, false);
+    trash.setSize (2, kFeedSize, false, true, false);
     for (auto& band : eq)
         for (auto& f : band)
             f.reset();
     lastEq[0] = lastEq[1] = lastEq[2] = 1.0e9f; // 係数を再計算させる
     gainSmoothed.reset (deviceSampleRate, 0.02);
     gainSmoothed.setCurrentAndTargetValue (0.0f);
+
+    using RB = RubberBand::RubberBandStretcher;
+    stretcher->rb = std::make_unique<RB> ((size_t) deviceSampleRate, 2,
+                                          RB::OptionProcessRealTime | RB::OptionEngineFiner
+                                        | RB::OptionPitchHighConsistency | RB::OptionChannelsTogether);
+    stretcher->rb->setMaxProcessSize (kFeedSize);
+    lastTimeRatio = lastPitchScale = -1.0;
+    resetStretcher (position.load());
+}
+
+// 位置を変えた時など: Rubber Band の中身を捨て、trackSample から鳴り始めるように準備する
+void Deck::resetStretcher (double trackSample)
+{
+    readPos = trackSample;
+    auto* rb = stretcher->rb.get();
+    if (rb == nullptr)
+        return;
+    rb->reset();
+    lastTimeRatio = lastPitchScale = -1.0;
+
+    // 推奨される長さの無音を先に入れ、その分の出力の遅れを後で捨てる（出力の頭を原音の位置に揃える）
+    feed.clear();
+    auto pad = rb->getPreferredStartPad();
+    while (pad > 0)
+    {
+        const auto n = juce::jmin (pad, (size_t) kFeedSize);
+        rb->process (feed.getArrayOfReadPointers(), n, false);
+        pad -= n;
+    }
+    discard = rb->getStartDelay();
 }
 
 void Deck::updateEq()
@@ -137,7 +194,7 @@ void Deck::updateEq()
 void Deck::renderAdd (juce::AudioBuffer<float>& out, int numSamples)
 {
     const juce::ScopedTryLock sl (lock);
-    if (! sl.isLocked() || track == nullptr)
+    if (! sl.isLocked() || track == nullptr || stretcher->rb == nullptr)
     {
         meter = meter.load() * 0.9f;
         return;
@@ -162,10 +219,12 @@ void Deck::renderAdd (juce::AudioBuffer<float>& out, int numSamples)
                 renderBlock (*track, out, start, n, fade, 0.0f);
                 fade = 0.0f;
                 position = seekTo;
+                resetStretcher (seekTo);
                 start += n;
                 continue;
             }
             position = seekTo;
+            resetStretcher (seekTo);
         }
 
         const float g0 = fade, g1 = want ? 1.0f : 0.0f;
@@ -180,49 +239,80 @@ void Deck::renderAdd (juce::AudioBuffer<float>& out, int numSamples)
     }
 }
 
-namespace
+// Rubber Band から n サンプル取り出して scratch に入れる（足りなければ原音を読んで渡す）
+void Deck::pullFromStretcher (const Track& t, int n)
 {
-    // 4 点エルミート補間
-    inline float hermite (float xm1, float x0, float x1, float x2, float t) noexcept
+    auto* rb = stretcher->rb.get();
+    const double tempoNow = juce::jlimit (0.25, 4.0, tempo.load());
+    const double timeRatio = 1.0 / tempoNow;
+    const double pitchScale = std::pow (2.0, juce::jlimit (-24.0, 24.0, pitchSemitones.load()) / 12.0);
+    if (timeRatio != lastTimeRatio)   { rb->setTimeRatio (timeRatio);   lastTimeRatio = timeRatio; }
+    if (pitchScale != lastPitchScale) { rb->setPitchScale (pitchScale); lastPitchScale = pitchScale; }
+
+    const float* srcL = t.audio.getReadPointer (0);
+    const float* srcR = t.audio.getReadPointer (1);
+    const juce::int64 len = t.length();
+    const double step = t.sampleRate / deviceRate; // サンプルレート変換
+    auto at = [len] (const float* d, juce::int64 k) noexcept { return k >= 0 && k < len ? d[k] : 0.0f; };
+
+    int got = 0;
+    int guard = 0;
+    while (got < n && ++guard < 1000)
     {
-        const float c1 = 0.5f * (x1 - xm1);
-        const float c2 = xm1 - 2.5f * x0 + 2.0f * x1 - 0.5f * x2;
-        const float c3 = 0.5f * (x2 - xm1) + 1.5f * (x0 - x1);
-        return ((c3 * t + c2) * t + c1) * t + x0;
+        const int avail = rb->available();
+        if (avail > 0)
+        {
+            if (discard > 0)
+            {
+                const auto d = (size_t) juce::jmin ((int) juce::jmin (discard, (size_t) kFeedSize), avail);
+                rb->retrieve (trash.getArrayOfWritePointers(), d);
+                discard -= d;
+                continue;
+            }
+            const int take = juce::jmin (avail, n - got);
+            float* dst[2] = { scratch.getWritePointer (0, got), scratch.getWritePointer (1, got) };
+            rb->retrieve (dst, (size_t) take);
+            got += take;
+            continue;
+        }
+
+        // 原音を読んで渡す（曲の終わりより先は無音）
+        size_t req = rb->getSamplesRequired();
+        if (req == 0)
+            req = 256;
+        req = juce::jmin (req, (size_t) kFeedSize);
+        float* fl = feed.getWritePointer (0);
+        float* fr = feed.getWritePointer (1);
+        double p = readPos;
+        for (size_t i = 0; i < req; ++i)
+        {
+            const auto i0 = (juce::int64) std::floor (p);
+            const auto f = (float) (p - (double) i0);
+            fl[i] = hermite (at (srcL, i0 - 1), at (srcL, i0), at (srcL, i0 + 1), at (srcL, i0 + 2), f);
+            fr[i] = hermite (at (srcR, i0 - 1), at (srcR, i0), at (srcR, i0 + 1), at (srcR, i0 + 2), f);
+            p += step;
+        }
+        readPos = p;
+        rb->process (feed.getArrayOfReadPointers(), req, false);
     }
+
+    if (got < n) // 念のため（通常は起きない）
+        for (int c = 0; c < 2; ++c)
+            juce::FloatVectorOperations::clear (scratch.getWritePointer (c, got), n - got);
 }
 
 void Deck::renderBlock (const Track& t, juce::AudioBuffer<float>& out, int start, int n, float g0, float g1)
 {
-    const float* srcL = t.audio.getReadPointer (0);
-    const float* srcR = t.audio.getReadPointer (1);
-    const juce::int64 len = t.length();
-    const double step = t.sampleRate / deviceRate; // 第 2 段階でここにテンポ倍率が掛かる
-    double p = position.load();
-
-    auto at = [len] (const float* d, juce::int64 k) noexcept { return k >= 0 && k < len ? d[k] : 0.0f; };
-
-    float* L = scratch.getWritePointer (0);
-    float* R = scratch.getWritePointer (1);
-    int produced = 0;
-    bool ended = false;
-
-    for (; produced < n; ++produced)
-    {
-        if (p >= (double) len) { ended = true; break; }
-        const auto i0 = (juce::int64) p;
-        const auto f = (float) (p - (double) i0);
-        L[produced] = hermite (at (srcL, i0 - 1), at (srcL, i0), at (srcL, i0 + 1), at (srcL, i0 + 2), f);
-        R[produced] = hermite (at (srcR, i0 - 1), at (srcR, i0), at (srcR, i0 + 1), at (srcR, i0 + 2), f);
-        p += step;
-    }
+    pullFromStretcher (t, n);
 
     // EQ・音量・フェード
+    const float* L = scratch.getReadPointer (0);
+    const float* R = scratch.getReadPointer (1);
     const int outCh = out.getNumChannels();
     float peak = 0.0f;
     const float dg = (g1 - g0) / (float) juce::jmax (1, n);
     float g = g0;
-    for (int i = 0; i < produced; ++i)
+    for (int i = 0; i < n; ++i)
     {
         float l = L[i], r = R[i];
         for (auto& band : eq)
@@ -238,12 +328,13 @@ void Deck::renderBlock (const Track& t, juce::AudioBuffer<float>& out, int start
         if (outCh > 0) out.getWritePointer (0)[start + i] += l;
         if (outCh > 1) out.getWritePointer (1)[start + i] += r;
     }
-
     meter = juce::jmax (peak, meter.load() * 0.9f);
 
-    if (ended)
+    // いま聞こえている位置（出力 1 サンプルあたり 原音 step × tempo サンプル進む）
+    double p = position.load() + (double) n * (t.sampleRate / deviceRate) * juce::jlimit (0.25, 4.0, tempo.load());
+    if (p >= (double) t.length())
     {
-        p = (double) len;
+        p = (double) t.length();
         playing = false;
         fade = 0.0f;
     }
