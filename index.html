@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>Mashup DJ</title>
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; worker-src 'self' blob:">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="logo">MASHUP<span>DJ</span></div>
+    <div class="compat" id="compat"></div>
+    <div class="hint">曲ファイルをデッキへドラッグ＆ドロップ</div>
+  </header>
+
+  <main class="layout">
+    <section class="deck" id="deckA" data-deck="A"></section>
+
+    <section class="mixer">
+      <div class="mix-cols">
+        <div class="mix-ch" data-deck="A">
+          <div class="ch-label">A</div>
+          <div class="eq">
+            <label>HI</label><input type="range" class="eq-high" min="-26" max="6" step="0.5" value="0" data-default="0">
+            <label>MID</label><input type="range" class="eq-mid" min="-26" max="6" step="0.5" value="0" data-default="0">
+            <label>LOW</label><input type="range" class="eq-low" min="-26" max="6" step="0.5" value="0" data-default="0">
+          </div>
+          <div class="fader-wrap">
+            <input type="range" class="vol fader" min="0" max="1" step="0.01" value="0.85" data-default="0.85">
+            <div class="meter"><div class="meter-fill"></div></div>
+          </div>
+        </div>
+        <div class="mix-ch" data-deck="B">
+          <div class="ch-label">B</div>
+          <div class="eq">
+            <label>HI</label><input type="range" class="eq-high" min="-26" max="6" step="0.5" value="0" data-default="0">
+            <label>MID</label><input type="range" class="eq-mid" min="-26" max="6" step="0.5" value="0" data-default="0">
+            <label>LOW</label><input type="range" class="eq-low" min="-26" max="6" step="0.5" value="0" data-default="0">
+          </div>
+          <div class="fader-wrap">
+            <input type="range" class="vol fader" min="0" max="1" step="0.01" value="0.85" data-default="0.85">
+            <div class="meter"><div class="meter-fill"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="xfader">
+        <div class="xf-label"><span class="a">A</span><span>CROSSFADER</span><span class="b">B</span></div>
+        <input type="range" id="xfader" min="0" max="1" step="0.005" value="0.5" data-default="0.5">
+      </div>
+      <div class="master">
+        <label>MASTER</label>
+        <input type="range" id="master" min="0" max="1" step="0.01" value="0.8" data-default="0.8">
+      </div>
+      <div class="mixer-note">スライダーはダブルクリックで初期値に戻ります</div>
+    </section>
+
+    <section class="deck" id="deckB" data-deck="B"></section>
+  </main>
+
+  <template id="deck-template">
+    <div class="deck-head">
+      <span class="deck-badge"></span>
+      <div class="track">
+        <div class="title">ここに曲をドロップ</div>
+        <div class="sub">MP3 / WAV / FLAC / M4A / OGG</div>
+      </div>
+      <button class="btn open" title="ファイルを開く">開く</button>
+      <input type="file" class="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.aac,.ogg" hidden>
+      <div class="toast"></div>
+    </div>
+
+    <div class="wave-wrap">
+      <canvas class="zoom"></canvas>
+      <canvas class="overview"></canvas>
+      <div class="drop-overlay">ドロップして読み込み</div>
+    </div>
+
+    <div class="time-row">
+      <span class="elapsed">0:00.0</span>
+      <span class="status"></span>
+      <span class="remain">-0:00.0</span>
+    </div>
+
+    <div class="transport">
+      <button class="btn cue" title="停止中: 現在位置をキューに設定 / 再生中: キューへ戻って停止">CUE</button>
+      <button class="btn play" title="再生 / 一時停止">▶</button>
+      <div class="spacer"></div>
+      <span class="label-dim">ナッジ</span>
+      <button class="btn nudge" data-bend="0.96" title="押している間だけ少し遅くする">◀◀</button>
+      <button class="btn nudge" data-bend="1.04" title="押している間だけ少し速くする">▶▶</button>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">KEY<span>キー / ピッチ（テンポは変わりません）</span></div>
+      <div class="row">
+        <label>元のキー</label>
+        <select class="key-select" title="再生中の区間の元のキー"></select>
+        <button class="tag key-src" title="手動で変更中はクリックで自動検出に戻す">--</button>
+      </div>
+      <div class="row candidates"></div>
+      <div class="row">
+        <label>ピッチ</label>
+        <button class="btn small pitch-down">−</button>
+        <input type="range" class="pitch" min="-12" max="12" step="1" value="0" data-default="0">
+        <button class="btn small pitch-up">＋</button>
+        <span class="pitch-val val">±0 半音</span>
+      </div>
+      <div class="row big">
+        <span class="cur-key">--</span>
+        <span class="cur-camelot">--</span>
+        <div class="spacer"></div>
+        <button class="btn key-match" title="今の区間を、もう片方のデッキのキー（または平行調）に一番近い移調量で合わせる（1 回だけ）">キーを合わせる</button>
+        <button class="btn key-sync" title="もう片方のデッキのキーに合わせ続ける（どちらかが転調しても追従。もう一度押すと解除）">キーSYNC</button>
+        <button class="btn small pitch-reset">リセット</button>
+      </div>
+
+      <div class="tmap kmap">
+        <div class="tmap-head">
+          <span class="tmap-title">キーマップ</span>
+          <span class="kmap-count label-dim"></span>
+          <div class="spacer"></div>
+          <button class="btn small kseg-split" title="再生位置に一番近い拍から新しいキーの区間を作る（転調の位置）">＋ 再生位置で区切る</button>
+        </div>
+        <div class="tmap-cols kmap-cols label-dim"><span>#</span><span>開始</span><span>キー</span><span></span></div>
+        <div class="tmap-list kmap-list"></div>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">BPM<span>テンポ（キーは変わりません）</span></div>
+      <div class="row">
+        <label>元のBPM</label>
+        <input type="number" class="bpm-input" step="0.01" min="40" max="300" placeholder="--" title="再生中の区間の元の BPM">
+        <button class="tag bpm-src" title="手動で変更中はクリックで自動検出に戻す">--</button>
+        <button class="btn small bpm-half" title="全区間の BPM を半分に（倍テンで検出された時）">½</button>
+        <button class="btn small bpm-double" title="全区間の BPM を 2 倍に（半テンで検出された時）">×2</button>
+        <button class="btn small tap" title="拍に合わせて 4 回以上叩くと、再生中の区間の BPM を設定">TAP</button>
+      </div>
+      <div class="row">
+        <label>テンポ</label>
+        <input type="range" class="tempo" min="-50" max="50" step="0.1" value="0" data-default="0">
+        <span class="tempo-val val">±0.0%</span>
+      </div>
+      <div class="row big">
+        <input type="number" class="cur-bpm" step="0.01" placeholder="--" title="再生 BPM を直接入力">
+        <span class="unit">BPM</span>
+        <div class="spacer"></div>
+        <button class="btn lock" title="曲の途中でテンポが変わっても、常にこの BPM で再生する">BPM固定</button>
+        <button class="btn sync" title="もう片方のデッキの BPM に合わせ続ける（曲中のテンポ変化にも追従。もう一度押すと解除）">SYNC</button>
+        <button class="btn small tempo-reset">リセット</button>
+      </div>
+
+      <div class="tmap">
+        <div class="tmap-head">
+          <span class="tmap-title">テンポマップ</span>
+          <span class="tmap-count label-dim"></span>
+          <div class="spacer"></div>
+          <button class="btn small seg-split" title="再生位置に一番近い拍から新しい区間を作る（そこからテンポ・拍子を変えられる）">＋ 再生位置で区切る</button>
+          <button class="btn small seg-downbeat" title="今の区間の小節の頭（1拍目）を再生位置に合わせる。拍の位置がずれている時にも使う">ここを1拍目に</button>
+        </div>
+        <div class="tmap-cols label-dim"><span>#</span><span>開始（小節の頭）</span><span>BPM</span><span>拍子</span><span></span></div>
+        <div class="tmap-list"></div>
+      </div>
+    </div>
+  </template>
+
+  <script src="js/app.js"></script>
+</body>
+</html>

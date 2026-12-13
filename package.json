@@ -1,0 +1,35 @@
+{
+  "name": "mashup-dj",
+  "productName": "Mashup DJ",
+  "version": "0.1.0",
+  "description": "マッシュアップ制作用の 2 デッキ DJ ソフト",
+  "author": "azalea-mosu",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node test/run-tests.js",
+    "dist": "electron-builder --win"
+  },
+  "build": {
+    "appId": "io.github.azalea-mosu.mashup-dj",
+    "productName": "Mashup DJ",
+    "files": [
+      "main.js",
+      "index.html",
+      "style.css",
+      "js/**/*"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^44.7.0",
+    "electron-builder": "^26.15.3"
+  }
+}
