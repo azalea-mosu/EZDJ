@@ -2,6 +2,11 @@
 
 マッシュアップ制作用の 2 デッキ DJ ソフト（Windows / Electron）。
 
+このリポジトリには 2 つの版がある。
+
+- ルート: Electron 版（このファイル）
+- [`juce/`](juce/README.md): JUCE（C++）で作り直している版（ASIO 対応、段階的に移植中）
+
 ## 起動
 
 ```powershell
