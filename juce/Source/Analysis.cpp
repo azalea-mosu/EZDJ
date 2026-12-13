@@ -759,6 +759,49 @@ std::vector<TempoSection> detectTempo (const std::vector<float>& x, double fs)
         }
     }
 
+    // ---- 3c. 3 連系の取り違え（本当の拍の 4/3・3/2・3/4・2/3 倍）を直す ----
+    // 4 拍子の本当の拍なら、拍の間（8 分音符）にも音が並ぶ。拍と 8 分の両方がよく合う周期を拍とする
+    const double LEVELS[] = { 4.0 / 3.0, 3.0 / 4.0, 3.0 / 2.0, 2.0 / 3.0 };
+    const double LEVEL_MARGIN = 1.1;
+    struct Scored { Grid g; double score; };
+    auto binaryScore = [&] (double bpm, int a, int b)
+    {
+        const Grid g = combRefine (env, a, b, fr, bpm, 0.004);
+        double mean = 0;
+        for (int t = a; t < b; ++t) mean += env[(size_t) t];
+        mean /= std::max (1, b - a);
+        const Grid half { g.bpm * 2, g.phase };
+        return Scored { g, (gridScore (g, a, b) - mean) + (gridScore (half, a, b) - mean) };
+    };
+    for (auto& sg : segs)
+    {
+        const int a = std::max (0, (int) sg.from), b = std::min (n, (int) sg.to);
+        if (b - a < 8 * fr) continue;
+        const auto cur = binaryScore (sg.g.bpm, a, b);
+        Scored best = cur;
+        double bestBpm = sg.g.bpm;
+        for (double f : LEVELS)
+        {
+            const double bpm = sg.g.bpm * f;
+            if (bpm < 60 || bpm > 210) continue;
+            const auto c = binaryScore (bpm, a, b);
+            if (c.score > best.score * LEVEL_MARGIN) { best = c; bestBpm = bpm; }
+        }
+        if (bestBpm != sg.g.bpm)
+            sg.g = best.g;
+    }
+    // 直した結果、隣と同じテンポになった区間はまとめる
+    for (int i = (int) segs.size() - 1; i > 0; --i)
+    {
+        if (std::abs (segs[(size_t) i].g.bpm / segs[(size_t) i - 1].g.bpm - 1.0) < 0.004)
+        {
+            Seg m { segs[(size_t) i - 1].from, segs[(size_t) i].to, {} };
+            m.g = combRefine (env, std::max (0, (int) m.from), std::min (n, (int) m.to), fr, segs[(size_t) i - 1].g.bpm, 0.01);
+            segs.erase (segs.begin() + i - 1, segs.begin() + i + 1);
+            segs.insert (segs.begin() + i - 1, m);
+        }
+    }
+
     // ---- 4. 切り替わり位置を拍単位で決める ----
     std::vector<TempoSection> out;
     const auto& first = segs[0];

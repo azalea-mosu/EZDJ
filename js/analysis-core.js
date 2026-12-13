@@ -632,6 +632,42 @@
       }
     }
 
+    // ---- 3c. 3 連系の取り違え（本当の拍の 4/3・3/2・3/4・2/3 倍）を直す ----
+    // 4 拍子の本当の拍なら、拍の間（8 分音符）にも音が並ぶ。拍と 8 分の両方がよく合う周期を拍とする
+    const LEVELS = [4 / 3, 3 / 4, 3 / 2, 2 / 3], LEVEL_MARGIN = 1.1;
+    const binaryScore = (bpm, a, b) => {
+      const g = combRefine(env, a, b, fr, bpm, 0.004);
+      let mean = 0;
+      for (let t = a; t < b; t++) mean += env[t];
+      mean /= Math.max(1, b - a);
+      const half = { bpm: g.bpm * 2, phase: g.phase };
+      return { g, score: (gridScore(g, a, b) - mean) + (gridScore(half, a, b) - mean) };
+    };
+    for (const sg of segs) {
+      const a = Math.max(0, sg.from | 0), b = Math.min(n, sg.to | 0);
+      if (b - a < 8 * fr) continue;
+      const cur = binaryScore(sg.bpm, a, b);
+      let best = cur, bestBpm = sg.bpm;
+      for (const f of LEVELS) {
+        const bpm = sg.bpm * f;
+        if (bpm < 60 || bpm > 210) continue;
+        const c = binaryScore(bpm, a, b);
+        if (c.score > best.score * LEVEL_MARGIN) { best = c; bestBpm = bpm; }
+      }
+      if (bestBpm !== sg.bpm) {
+        sg.bpm = best.g.bpm; sg.phase = best.g.phase;
+      }
+    }
+    // 直した結果、隣と同じテンポになった区間はまとめる
+    for (let i = segs.length - 1; i > 0; i--) {
+      const ratio = segs[i].bpm / segs[i - 1].bpm;
+      if (Math.abs(ratio - 1) < 0.004) {
+        const m = { from: segs[i - 1].from, to: segs[i].to };
+        Object.assign(m, combRefine(env, Math.max(0, m.from | 0), Math.min(n, m.to | 0), fr, segs[i - 1].bpm, 0.01));
+        segs.splice(i - 1, 2, m);
+      }
+    }
+
     // ---- 4. 切り替わり位置を拍単位で決める ----
     const out = [];
     const first = segs[0];
