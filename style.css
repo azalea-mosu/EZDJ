@@ -127,7 +127,7 @@ button, input, select { font: inherit; color: inherit; }
   border-radius: 8px;
 }
 canvas { display: block; width: 100%; }
-canvas.zoom { height: clamp(100px, calc(100vh - 660px), 240px); }
+canvas.zoom { height: clamp(90px, calc(100vh - 780px), 180px); }
 canvas.overview { height: 46px; cursor: pointer; }
 .drop-overlay {
   position: absolute; inset: 0;
@@ -210,7 +210,7 @@ canvas.overview { height: 46px; cursor: pointer; }
 .chip:hover { color: var(--text); border-color: var(--c); }
 .chip.sel { color: var(--c); border-color: var(--c); }
 
-select, input[type="number"] {
+select, input[type="number"], .seg-row input {
   height: 28px;
   padding: 0 8px;
   border: 1px solid var(--line);
@@ -311,6 +311,7 @@ input[type="number"]:focus, select:focus { outline: 1px solid var(--c); }
 .seg-row { padding: 2px 4px; border-radius: 6px; }
 .seg-row.cur { background: rgba(255, 255, 255, .06); box-shadow: inset 2px 0 0 var(--c); }
 .seg-row .no { color: var(--dim); font-size: 11px; text-align: center; }
+.seg-row input:disabled { color: var(--dim); opacity: .7; }
 .seg-row input, .seg-row select { height: 24px; min-width: 0; width: 100%; font-size: 12px; padding: 0 6px; }
 .seg-row .del {
   height: 24px; width: 24px;
